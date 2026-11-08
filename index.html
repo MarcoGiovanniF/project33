@@ -18,6 +18,7 @@
     --brass:#2F6E62; --brass-dim:#62706A;
     --aurora:#3E8C7A; --haze:#5A6862; --cream:#1B2724;
     --ahead:#1F8A4C; --behind:#C0392B;
+    --blocked:#C9CFC9;
     --trend:#93A29A;
     --display:"Fraunces",Georgia,serif;
     --ui:"Inter Tight",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
@@ -94,7 +95,7 @@
   .empty b{ display:block; color:var(--cream); font-family:var(--display);
             font-variation-settings:"opsz" 40,"wght" 400; font-weight:400; font-size:20px; margin-bottom:6px; }
 
-  .newday{ display:block; width:100%; margin-top:14px; padding:15px;
+  .newday{ display:block; width:100%; margin:2px 0 14px; padding:15px;
            border-radius:14px; background:var(--ink-2); box-shadow:0 0 0 1px var(--brass);
            color:var(--brass); font-size:15px; font-weight:500; text-align:center; }
   .newday.locked{ background:none; box-shadow:0 0 0 1px var(--ink-3); color:var(--haze); font-weight:400; }
@@ -145,6 +146,18 @@
   table.hist tr.avg td{ background:none; }
   table.hist tbody tr:nth-child(even) td:not(.name):not(.score){ background:rgba(0,0,0,.02); }
   .pad{ display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin:0 0 18px; }
+  .pad.four{ grid-template-columns:repeat(4,1fr); }
+  .waitrow{ display:flex; align-items:center; gap:8px; margin-bottom:7px; }
+  .waitrow .wpick, .waitrow span{ flex:1; text-align:left; padding:12px 14px;
+            background:var(--ink); border-radius:10px; box-shadow:0 0 0 1px var(--ink-3);
+            font-size:16px; }
+  .waitrow span{ color:var(--haze); }
+  .waitrow .wpick:active{ background:var(--brass); color:#FFFFFF; }
+  .blockrow{ display:flex; align-items:center; justify-content:space-between; gap:10px;
+             padding:10px 12px; margin-bottom:7px; background:var(--ink);
+             border-radius:10px; box-shadow:0 0 0 1px var(--ink-3); font-size:15px;
+             font-variant-numeric:tabular-nums; }
+  .blockrow small{ color:var(--haze); margin-left:9px; font-size:13px; }
   .key{ padding:15px 0; font-size:19px; font-weight:500; background:var(--ink);
         border-radius:11px; box-shadow:0 0 0 1px var(--ink-3); }
   .key:active{ background:var(--brass); color:#FFFFFF; }
@@ -166,6 +179,7 @@
     <circle class="track" cx="100" cy="100" r="86"></circle>
     <circle class="arc" id="arc" cx="100" cy="100" r="86" transform="rotate(-90 100 100)"
             stroke-dasharray="540.35" stroke-dashoffset="540.35"></circle>
+    <g id="blockArcs"></g>
     <g id="ticks"></g>
     <line class="now-hand" id="nowHand" x1="100" y1="100" x2="100" y2="24"></line>
     <circle cx="100" cy="100" r="2.5" fill="var(--haze)"></circle>
@@ -179,14 +193,15 @@
 
 <div class="faults" id="faults"></div>
 
+<button class="newday" id="addBtn"></button>
+
 <div id="todo"></div>
 <div id="done"></div>
-
-<button class="newday" id="addBtn"></button>
 <div class="hint" id="hint"></div>
 
 <div class="footer">
   <button id="editBtn">Edit habits</button>
+  <button id="outBtn">Time out</button>
   <button id="chartBtn">Progress</button>
   <button id="histBtn">History</button>
   <button id="colBtn">Copy to sheet</button>
@@ -276,6 +291,7 @@
       var col = {};
       S.habits.forEach(function(h){ col[h.id] = h.score; });
       S.scores[S.lastDay] = col;
+      S.blocks = [];                 /* blocked hours are a today-only thing */
       S.lastDay = addDays(S.lastDay, 1);
     }
     if(S.history.length > 400) S.history = S.history.slice(-400);
@@ -465,6 +481,8 @@
       if(!S.history) S.history = [];
       if(!S.log) S.log = {};
       if(!S.scores) S.scores = {};
+      if(!S.blocks) S.blocks = [];
+      if(!S.waiting) S.waiting = [];
       if(!S.lastAdded) S.lastAdded = S.lastDay;
       if(!S.exported) S.exported = addDays(S.lastDay, -1);
 
@@ -492,15 +510,105 @@
     if(mins >= 24*60) return "24:00";
     return String(Math.floor(mins/60)).padStart(2,"0")+":"+String(mins%60).padStart(2,"0");
   }
-  function tickDial(){
-    var pct = dayPct(), paceMins = pct*24*60;
-    var now = new Date(), nowMins = now.getHours()*60 + now.getMinutes();
-    var arc = document.getElementById("arc");
-    arc.setAttribute("stroke-dashoffset", CIRC*(1-pct));
+  /* ---------- time blocked out of the day ----------
+     Hours you know you cannot log in: out of the house, an appointment, asleep.
+     The pacing squeezes into what is left, so a short day is judged as a short
+     day instead of as a failure. Today only; cleared at midnight. */
 
-    /* green while the day's progress is level with or ahead of the clock,
-       red once it falls behind. The whole dial carries it — no caption needed. */
-    var ahead = !S.habits.length || paceMins >= nowMins;
+  function dayBlocks(){
+    var raw = (S.blocks || []).map(function(b){
+      return { s:clamp(b.s, 0, 1440), e:clamp(b.e, 0, 1440) };
+    }).filter(function(b){ return b.e > b.s; })
+      .sort(function(a,b){ return a.s - b.s; });
+
+    var out = [];                      /* merge anything overlapping or touching */
+    raw.forEach(function(b){
+      var last = out[out.length-1];
+      if(last && b.s <= last.e) last.e = Math.max(last.e, b.e);
+      else out.push({ s:b.s, e:b.e });
+    });
+    return out;
+  }
+
+  function blockedMins(){
+    var t = 0;
+    dayBlocks().forEach(function(b){ t += b.e - b.s; });
+    return t;
+  }
+
+  /* usable minutes in the day — floored so the maths can never divide by zero */
+  function availableTotal(){ return Math.max(15, 1440 - blockedMins()); }
+
+  /* usable minutes gone by at wall-clock minute `now`. Inside a block this
+     stops advancing, which is the whole point: being out costs you nothing. */
+  function availableElapsed(now){
+    var acc = 0, t = 0, bs = dayBlocks();
+    for(var i = 0; i < bs.length; i++){
+      var b = bs[i];
+      if(now <= b.s) return acc + (now - t);
+      acc += b.s - t;
+      if(now < b.e) return acc;
+      t = b.e;
+    }
+    return acc + (now - t);
+  }
+
+  /* The inverse: the wall-clock minute by which M usable minutes have passed,
+     so the pace hand still points at a real time of day and skips the gaps. */
+  function paceAt(M){
+    var acc = 0, t = 0, bs = dayBlocks();
+    for(var i = 0; i < bs.length; i++){
+      var b = bs[i], gap = b.s - t;
+      if(acc + gap >= M) return t + (M - acc);
+      acc += gap;
+      t = b.e;
+    }
+    return Math.min(1440, t + (M - acc));
+  }
+
+  function hhmm(m){
+    m = clamp(Math.round(m), 0, 1439);
+    return String(Math.floor(m/60)).padStart(2,"0") + ":" + String(m%60).padStart(2,"0");
+  }
+  function parseHHMM(v){
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(v).trim());
+    if(!m) return null;
+    var h = +m[1], mi = +m[2];
+    if(h > 24 || mi > 59) return null;
+    return Math.min(1440, h*60 + mi);
+  }
+  function nowMinutes(){ var d = new Date(); return d.getHours()*60 + d.getMinutes(); }
+
+  /* the blocked stretches, drawn as bites out of the ring */
+  function drawBlocks(){
+    var g = document.getElementById("blockArcs");
+    if(!g) return;
+    var out = "";
+    dayBlocks().forEach(function(b){
+      var a0 = (b.s/1440)*2*Math.PI - Math.PI/2;
+      var a1 = (b.e/1440)*2*Math.PI - Math.PI/2;
+      var large = (b.e - b.s) > 720 ? 1 : 0;
+      out += '<path d="M' + (100+Math.cos(a0)*86).toFixed(1) + " " + (100+Math.sin(a0)*86).toFixed(1) +
+             " A86 86 0 " + large + " 1 " + (100+Math.cos(a1)*86).toFixed(1) + " " +
+             (100+Math.sin(a1)*86).toFixed(1) +
+             '" fill="none" stroke="var(--blocked)" stroke-width="11"></path>';
+    });
+    g.innerHTML = out;
+  }
+
+  function tickDial(){
+    var pct = dayPct();
+    var total = availableTotal();
+    var paceMins = paceAt(pct * total);
+    var nowMins = nowMinutes();
+    var arc = document.getElementById("arc");
+    arc.setAttribute("stroke-dashoffset", CIRC*(1 - paceMins/1440));
+
+    /* Compare like with like: progress against the share of USABLE time gone,
+       never against the raw clock. Blocked hours are paused, so being out
+       cannot put you in the red. */
+    var expected = availableElapsed(nowMins) / total;
+    var ahead = !S.habits.length || pct >= expected - 0.0005;
     var col = ahead ? "var(--ahead)" : "var(--behind)";
     arc.style.stroke = col;
     var t = document.getElementById("paceTime");
@@ -510,6 +618,7 @@
     var hand = document.getElementById("nowHand");
     hand.setAttribute("x2",(100+Math.cos(a)*76).toFixed(1));
     hand.setAttribute("y2",(100+Math.sin(a)*76).toFixed(1));
+    drawBlocks();
   }
   /* Small overview chart beside the clock. Fixed 0-100 axis, so the line's
      height is literally how far along the journey you are. */
@@ -1044,25 +1153,7 @@
     };
   }
   function openEdit(h){ open(form(h)); wire(h); }
-  document.getElementById("addBtn").onclick = function(){
-    var gate = gateState();
-    if(S.lastAdded === S.lastDay){
-      open('<h2>Already added today</h2><div class="field"><div class="help">' +
-        "You've added a habit today. The next one unlocks tomorrow, as long as everything " +
-        "on today's list gets done.</div></div>" +
-        '<button class="ghost" id="g-close">Close</button>');
-      document.getElementById("g-close").onclick = close; return;
-    }
-    if(!gate.open){
-      open('<h2>Not today</h2><div class="field"><div class="help">' +
-        "You missed " + gate.missed + " of " + gate.total + " yesterday, so there's no new habit " +
-        "today. Today's job is the list you already have.\n\nClear it, and tomorrow you get " +
-        "another one.</div></div>" +
-        '<button class="ghost" id="g-close">Fair enough</button>');
-      document.getElementById("g-close").onclick = close; return;
-    }
-    open(form(null)); wire(null);
-  };
+  document.getElementById("addBtn").onclick = openAdd;
 
   /* ---------- progress over time ---------- */
 
@@ -1202,6 +1293,193 @@
         'stroke-linejoin="round" stroke-linecap="round"></path>' + dots + "</svg>";
   }
 
+  /* ---------- the Time out panel ---------- */
+
+  function addBlock(startM, endM){
+    if(endM <= startM) endM = 1440;        /* "out from 22:00" means until midnight */
+    S.blocks = (S.blocks || []).concat([{ s:startM, e:endM }]);
+    S.blocks = dayBlocks();                /* store it merged and tidy */
+    save();
+  }
+
+  /* ---------- the waiting list ----------
+     Habits thought of calmly and written down, so that on a day you have
+     earned one you pick from a list instead of inventing on the spot.
+     Capture always works, even on days the gate is shut — the impulse to add
+     a habit gets caught rather than refused. */
+
+  function waiting(){ return S.waiting || (S.waiting = []); }
+
+  function nameTaken(name){
+    var k = name.toLowerCase();
+    return waiting().some(function(x){ return x.name.toLowerCase() === k; }) ||
+           S.habits.some(function(h){ return h.name.toLowerCase() === k; });
+  }
+
+  function startHabit(name){
+    S.habits.push({ id:Math.random().toString(36).slice(2,9), name:name,
+                    score:0, frac:0, expr:"" });
+    S.lastAdded = S.lastDay;
+    save();
+  }
+
+  function openAdd(){
+    var gate = gateState();
+    var already = S.lastAdded === S.lastDay;
+    var canStart = gate.open && !already;
+    var list = waiting();
+
+    var head, why = "";
+    if(canStart){
+      head = list.length ? "Pick today's habit" : "Add today's habit";
+    } else if(already){
+      head = "Already added today";
+      why = "The next one unlocks tomorrow, as long as today's list gets done. " +
+            "You can still add ideas to the list below.";
+    } else {
+      head = "No new habit today";
+      why = "You missed " + gate.missed + " of " + gate.total + " yesterday, so today is for " +
+            "catching up. Clear the list and tomorrow you get another one. " +
+            "Ideas can still go on the list below.";
+    }
+
+    var rows = list.length
+      ? list.map(function(x){
+          return '<div class="waitrow">' +
+            (canStart
+              ? '<button class="wpick" data-start="' + x.id + '">' + esc(x.name) + "</button>"
+              : "<span>" + esc(x.name) + "</span>") +
+            '<button class="undo" data-drop="' + x.id + '" aria-label="Remove ' + esc(x.name) + '">×</button>' +
+            "</div>";
+        }).join("")
+      : '<div class="help">Nothing waiting yet. Jot things down here whenever they occur to ' +
+        "you, and picking one later becomes a choice rather than a blank page.</div>";
+
+    open("<h2>" + esc(head) + "</h2>" +
+      (why ? '<div class="field"><div class="help">' + esc(why) + "</div></div>" : "") +
+      '<div class="field"><label>Waiting list' +
+        (list.length ? " · " + list.length : "") + "</label>" + rows +
+        (canStart && list.length ? '<div class="help">Tap one to start it today.</div>' : "") +
+      "</div>" +
+      '<div class="field"><label>Add an idea</label>' +
+        '<input id="w-name" placeholder="e.g. stretch before bed" autocapitalize="none" ' +
+        'autocomplete="off"><div class="help" id="w-msg"></div></div>' +
+      '<button class="primary" id="w-add">Add to the list</button>' +
+      (canStart ? '<button class="ghost" id="w-now">Start it today instead</button>' : "") +
+      '<button class="ghost" id="w-close">Close</button>');
+
+    document.getElementById("w-close").onclick = close;
+
+    function typed(){
+      var v = document.getElementById("w-name").value.trim();
+      if(!v){ document.getElementById("w-msg").textContent = "Give it a name first."; return null; }
+      if(nameTaken(v)){
+        document.getElementById("w-msg").textContent = "You already have that one.";
+        return null;
+      }
+      return v;
+    }
+
+    document.getElementById("w-add").onclick = function(){
+      var v = typed(); if(!v) return;
+      waiting().push({ id:Math.random().toString(36).slice(2,9), name:v });
+      save(); openAdd();
+    };
+
+    var nowBtn = document.getElementById("w-now");
+    if(nowBtn) nowBtn.onclick = function(){
+      var v = typed(); if(!v) return;
+      startHabit(v); close(); render();
+    };
+
+    sheetEl.querySelectorAll("[data-start]").forEach(function(b){
+      b.onclick = function(){
+        var x = waiting().filter(function(i){ return i.id === b.dataset.start; })[0];
+        if(!x) return;
+        S.waiting = waiting().filter(function(i){ return i.id !== x.id; });
+        startHabit(x.name);
+        close(); render();
+      };
+    });
+
+    sheetEl.querySelectorAll("[data-drop]").forEach(function(b){
+      b.onclick = function(){
+        S.waiting = waiting().filter(function(i){ return i.id !== b.dataset.drop; });
+        save(); openAdd();
+      };
+    });
+  }
+
+  function openTimeOut(){
+    var bs = dayBlocks();
+    var avail = availableTotal();
+    var nowM = nowMinutes();
+    var h1 = function(m){ return Math.round(m/6)/10; };
+
+    var list = bs.length
+      ? bs.map(function(b,i){
+          return '<div class="blockrow"><span>' + hhmmFull(b.s) + " – " + hhmmFull(b.e) +
+                 " <small>" + h1(b.e - b.s) + " h</small></span>" +
+                 '<button class="undo" data-rm="' + i + '" aria-label="Remove this block">×</button></div>';
+        }).join("")
+      : '<div class="help">Nothing blocked out today.</div>';
+
+    open("<h2>Time out</h2>" +
+      '<div class="field"><label>Blocked today</label>' + list +
+        '<div class="help">' + h1(avail) + " hours left to pace across" +
+        (bs.length ? ", instead of 24." : ".") + "</div></div>" +
+
+      '<div class="field"><label>Out from now, for…</label>' +
+        '<div class="pad four">' +
+          [1,2,3,4].map(function(h){
+            return '<button class="key" data-h="' + h + '">' + h + "h</button>";
+          }).join("") +
+        "</div></div>" +
+
+      '<div class="two">' +
+        '<div class="field"><label>From</label><input id="tb-from" type="time" value="' + hhmm(nowM) + '"></div>' +
+        '<div class="field"><label>To</label><input id="tb-to" type="time" value="' + hhmm(Math.min(1439, nowM + 120)) + '"></div>' +
+      "</div>" +
+      '<button class="primary" id="tb-add">Block that out</button>' +
+      '<div class="field" style="margin-top:16px"><div class="help">' +
+        "The pace clock skips blocked hours, so being out never counts against you — " +
+        "the rest of the day just paces a bit faster. They clear at midnight.</div></div>" +
+      '<button class="ghost" id="tb-close">Close</button>');
+
+    document.getElementById("tb-close").onclick = close;
+
+    sheetEl.querySelectorAll("[data-rm]").forEach(function(b){
+      b.onclick = function(){
+        var i = +b.dataset.rm;
+        S.blocks = dayBlocks().filter(function(_, j){ return j !== i; });
+        save(); render(); openTimeOut();
+      };
+    });
+
+    sheetEl.querySelectorAll("[data-h]").forEach(function(b){
+      b.onclick = function(){
+        var n = nowMinutes();
+        addBlock(n, Math.min(1440, n + (+b.dataset.h) * 60));
+        render(); openTimeOut();
+      };
+    });
+
+    document.getElementById("tb-add").onclick = function(){
+      var a = parseHHMM(document.getElementById("tb-from").value);
+      var z = parseHHMM(document.getElementById("tb-to").value);
+      if(a === null || z === null){
+        document.getElementById("tb-add").textContent = "Those times didn't read properly";
+        return;
+      }
+      addBlock(a, z); render(); openTimeOut();
+    };
+  }
+
+  /* 24:00 reads better than 00:00 for a block that runs to midnight */
+  function hhmmFull(m){
+    return m >= 1440 ? "24:00" : hhmm(m);
+  }
+
   function openProgress(){
     var pts = chartPoints();
     var tr = trendOf(pts);
@@ -1277,6 +1555,7 @@
     document.getElementById("pr-close").onclick = close;
   }
 
+  document.getElementById("outBtn").onclick = openTimeOut;
   document.getElementById("chartBtn").onclick = openProgress;
 
   /* Tapping the small chart switches between the whole climb to 100 and a
