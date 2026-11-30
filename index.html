@@ -102,7 +102,7 @@
   .newday.quiet{ background:none; box-shadow:0 0 0 1px var(--ink-3); color:var(--haze); font-weight:400; }
   .newday small{ display:block; font-size:12.5px; color:var(--haze); font-weight:400; margin-top:4px; }
 
-  .footer{ display:flex; justify-content:center; gap:20px; margin-top:26px; }
+  .footer{ display:flex; flex-wrap:wrap; justify-content:center; gap:10px 18px; margin-top:26px; }
   .footer button{ font-size:13px; color:var(--haze); padding:8px; }
   .hint{ text-align:center; font-size:12.5px; color:var(--brass-dim); margin-top:16px; }
 
@@ -147,6 +147,14 @@
   table.hist tbody tr:nth-child(even) td:not(.name):not(.score){ background:rgba(0,0,0,.02); }
   .pad{ display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin:0 0 18px; }
   .pad.four{ grid-template-columns:repeat(4,1fr); }
+  .dayrow, .pastrow{ display:flex; align-items:center; justify-content:space-between; gap:10px;
+        width:100%; text-align:left; padding:13px 14px; margin-bottom:7px; font-size:16px;
+        background:var(--ink); border-radius:11px; box-shadow:0 0 0 1px var(--ink-3); }
+  .dayrow small, .pastrow small{ color:var(--haze); font-size:13px; flex-shrink:0; }
+  .dayrow:active, .pastrow:active{ background:var(--ink-3); }
+  .pastrow.done{ box-shadow:0 0 0 1px var(--ahead); }
+  .pastrow.done small{ color:var(--ahead); font-weight:600; }
+  .pastrow.part small{ color:var(--brass); font-weight:600; }
   .waitrow{ display:flex; align-items:center; gap:8px; margin-bottom:7px; }
   .waitrow .wpick, .waitrow span{ flex:1; text-align:left; padding:12px 14px;
             background:var(--ink); border-radius:10px; box-shadow:0 0 0 1px var(--ink-3);
@@ -201,6 +209,7 @@
 
 <div class="footer">
   <button id="editBtn">Edit habits</button>
+  <button id="catchBtn">Catch up</button>
   <button id="outBtn">Time out</button>
   <button id="chartBtn">Progress</button>
   <button id="histBtn">History</button>
@@ -1410,6 +1419,196 @@
     });
   }
 
+  /* ---------- editing a past day ----------
+     Days away get banked as all-missed by the rollover. Scores clamp at 0 and
+     100, so they are path-dependent: a past value cannot be patched by adding
+     a difference to today's score. Everything from the edited day onward has
+     to be replayed in order. S.log holds each day's -1..1 values, which is
+     exactly what that replay needs. */
+
+  function replayFrom(fromDate){
+    var all = Object.keys(S.log).sort();
+    var i = all.indexOf(fromDate);
+    if(i < 0) return;
+
+    /* start from the banked column of the day before — days before the edit
+       are left exactly as they were */
+    var base = {};
+    if(i > 0){
+      var prev = S.scores[all[i-1]];
+      if(prev) Object.keys(prev).forEach(function(id){ base[id] = prev[id]; });
+    }
+
+    for(var k = i; k < all.length; k++){
+      var d = all[k], rec = S.log[d] || {}, col = {};
+      /* habits that already existed carry their score forward */
+      Object.keys(base).forEach(function(id){ col[id] = base[id]; });
+      /* then the day's own values land on top */
+      Object.keys(rec).forEach(function(id){
+        col[id] = clamp((base[id] || 0) + rec[id], 0, 100);
+      });
+      S.scores[d] = col;
+      base = col;
+    }
+
+    S.habits.forEach(function(h){
+      if(base[h.id] !== undefined) h.score = base[h.id];
+    });
+  }
+
+  /* keep the day's summary row in step with its values */
+  function refreshHistoryFor(d){
+    var rec = S.log[d] || {};
+    var ids = Object.keys(rec), n = ids.length;
+    if(!n) return;
+    var sum = 0, done = 0;
+    ids.forEach(function(id){ sum += rec[id]; if(rec[id] >= 1) done++; });
+    var p = clamp((sum + n)/(2*n), 0, 1);
+    for(var i = 0; i < S.history.length; i++){
+      if(S.history[i].d === d){
+        S.history[i].p = Math.round(p*1000)/1000;
+        S.history[i].n = n;
+        S.history[i].c = done;
+        return;
+      }
+    }
+    S.history.push({ d:d, p:Math.round(p*1000)/1000, n:n, c:done });
+    S.history.sort(function(a,b){ return a.d < b.d ? -1 : 1; });
+  }
+
+  function setPastValue(d, id, val){
+    if(!S.log[d]) return;
+    S.log[d][id] = clamp(val, -1, 1);
+    refreshHistoryFor(d);
+    replayFrom(d);
+    save();
+  }
+
+  /* ---------- a small amount pad, for a past day ---------- */
+
+  function askAmount(title, startText, onSave){
+    var text = startText || "";
+    function draw(){
+      var v = evalExpr(text);
+      var pct = v === null ? null : Math.round(clamp(v,0,1)*100);
+      open("<h2>" + esc(title) + "</h2>" +
+        '<div class="field"><label>How much got done?</label>' +
+          '<input id="q-in" class="colbox" value="' + esc(text) + '" placeholder="e.g. 1/2" ' +
+          'inputmode="text" autocapitalize="off" autocomplete="off" spellcheck="false">' +
+          '<div class="help" id="q-read">' +
+            (!text ? "nothing entered yet"
+              : v === null ? "not a finished sum"
+              : pct + "% of the way there") + "</div></div>" +
+        '<div class="pad">' +
+          PADKEYS.map(function(k){ return '<button class="key" data-k="' + k + '">' + k + "</button>"; }).join("") +
+        "</div>" +
+        '<button class="primary" id="q-save">Save' + (pct === null ? "" : " " + pct + "%") + "</button>" +
+        '<button class="ghost" id="q-cancel">Cancel</button>');
+
+      document.getElementById("q-in").oninput = function(){ text = this.value; draw(); };
+      sheetEl.querySelectorAll(".key").forEach(function(b){
+        b.onclick = function(){
+          text = (b.dataset.k === "⌫") ? text.slice(0,-1) : text + b.dataset.k;
+          draw();
+        };
+      });
+      document.getElementById("q-cancel").onclick = function(){ onSave(null); };
+      document.getElementById("q-save").onclick = function(){
+        var val = evalExpr(text);
+        if(val === null){
+          document.getElementById("q-read").textContent = "That sum isn't finished.";
+          return;
+        }
+        onSave(clamp(val, 0, 1));
+      };
+    }
+    draw();
+  }
+
+  /* ---------- catch up ---------- */
+
+  function openCatchUp(){
+    var days = Object.keys(S.log).sort().reverse().slice(0, 21);
+    if(!days.length){
+      open("<h2>Catch up</h2><div class=\"field\"><div class=\"help\">" +
+        "No past days recorded yet.</div></div>" +
+        '<button class="ghost" id="cu-close">Close</button>');
+      document.getElementById("cu-close").onclick = close;
+      return;
+    }
+
+    var rows = days.map(function(d){
+      var rec = S.log[d] || {}, ids = Object.keys(rec);
+      var done = ids.filter(function(id){ return rec[id] >= 1; }).length;
+      var part = ids.filter(function(id){ return rec[id] > -1 && rec[id] < 1; }).length;
+      return '<button class="dayrow" data-day="' + d + '">' +
+        "<span>" + esc(prettyDate(d)) + "</span>" +
+        '<small>' + done + " of " + ids.length + " done" +
+        (part ? " · " + part + " part" : "") + "</small></button>";
+    }).join("");
+
+    open("<h2>Catch up</h2>" +
+      '<div class="field"><div class="help">Pick a day to fill in what you actually did. ' +
+        "Scores and the chart are recalculated from that day forward.</div></div>" +
+      '<div class="field">' + rows + "</div>" +
+      '<button class="ghost" id="cu-close">Close</button>');
+
+    document.getElementById("cu-close").onclick = close;
+    sheetEl.querySelectorAll("[data-day]").forEach(function(b){
+      b.onclick = function(){ openDay(b.dataset.day); };
+    });
+  }
+
+  function openDay(d){
+    var rec = S.log[d] || {};
+
+    var rows = S.habits.filter(function(h){ return rec[h.id] !== undefined; })
+      .map(function(h){
+        var v = rec[h.id];
+        var pct = Math.round(clamp((v+1)/2, 0, 1) * 100);
+        var state = pct >= 100 ? "done" : pct <= 0 ? "miss" : "part";
+        return '<button class="pastrow ' + state + '" data-id="' + h.id + '">' +
+          "<span>" + esc(h.name) + "</span>" +
+          '<small>' + (pct >= 100 ? "done" : pct <= 0 ? "missed" : pct + "%") + "</small></button>";
+      }).join("");
+
+    open("<h2>" + esc(prettyDate(d)) + "</h2>" +
+      '<div class="field"><div class="help">Tap to switch between done and missed. ' +
+        "Hold one to enter part of it, like 1/2.</div></div>" +
+      '<div class="field">' + (rows || '<div class="help">No habits recorded that day.</div>') + "</div>" +
+      '<button class="primary" id="pd-back">Done</button>' +
+      '<button class="ghost" id="pd-days">Pick another day</button>');
+
+    document.getElementById("pd-back").onclick = function(){ close(); render(); };
+    document.getElementById("pd-days").onclick = function(){ render(); openCatchUp(); };
+
+    var held = false, timer = null;
+    sheetEl.querySelectorAll(".pastrow").forEach(function(b){
+      var id = b.dataset.id;
+      b.addEventListener("pointerdown", function(){
+        held = false;
+        timer = setTimeout(function(){
+          held = true;
+          var cur = S.log[d][id];
+          var start = (cur > -1 && cur < 1) ? String(Math.round((cur+1)/2*100)/100) : "";
+          askAmount(S.habits.filter(function(h){ return h.id === id; })[0].name,
+            start, function(frac){
+              if(frac !== null) setPastValue(d, id, frac*2 - 1);
+              openDay(d);
+            });
+        }, 480);
+      });
+      ["pointerup","pointerleave","pointercancel"].forEach(function(ev){
+        b.addEventListener(ev, function(){ clearTimeout(timer); });
+      });
+      b.onclick = function(){
+        if(held) return;
+        setPastValue(d, id, (rec[id] >= 1) ? -1 : 1);
+        openDay(d);
+      };
+    });
+  }
+
   function openTimeOut(){
     var bs = dayBlocks();
     var avail = availableTotal();
@@ -1555,6 +1754,7 @@
     document.getElementById("pr-close").onclick = close;
   }
 
+  document.getElementById("catchBtn").onclick = openCatchUp;
   document.getElementById("outBtn").onclick = openTimeOut;
   document.getElementById("chartBtn").onclick = openProgress;
 
